@@ -866,20 +866,15 @@ function generateDetailedBarkLayer(size: number, maxAniso: number): TerrainLayer
   return finalizeTerrainLayer(cCol, cRgh, hBuf, size, 4.4, maxAniso);
 }
 
-export function createEnvironmentTextures(
-  renderer: THREE.WebGLRenderer,
-  isSoftwareGl = false,
+function finalizeEnvironmentTextures(
+  pineBough: FoliageAtlasSet,
+  fernFrond: FoliageAtlasSet,
+  meadow: TerrainLayerPBR,
+  dirt: TerrainLayerPBR,
+  cliffRock: TerrainLayerPBR,
+  forestDuff: TerrainLayerPBR,
+  bark: TerrainLayerPBR,
 ): EnvironmentTextures {
-  const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 1);
-  const terrainSize = 512;
-  const pineBough = generatePineBoughAtlas(512, maxAniso);
-  const fernFrond = generateFernFrondAtlas(isSoftwareGl ? 256 : 512, maxAniso);
-  const meadow = generateMeadowLayer(terrainSize, maxAniso);
-  const dirt = generateDirtLayer(terrainSize, maxAniso);
-  const cliffRock = generateCliffRockLayer(terrainSize, maxAniso);
-  const forestDuff = generateForestDuffLayer(terrainSize, maxAniso);
-  const bark = generateDetailedBarkLayer(terrainSize, maxAniso);
-
   return {
     pineBough,
     fernFrond,
@@ -898,4 +893,61 @@ export function createEnvironmentTextures(
       bark.dispose();
     },
   };
+}
+
+export function createEnvironmentTextures(
+  renderer: THREE.WebGLRenderer,
+  isSoftwareGl = false,
+): EnvironmentTextures {
+  const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 1);
+  const terrainSize = 512;
+  const pineBough = generatePineBoughAtlas(512, maxAniso);
+  const fernFrond = generateFernFrondAtlas(isSoftwareGl ? 256 : 512, maxAniso);
+  const meadow = generateMeadowLayer(terrainSize, maxAniso);
+  const dirt = generateDirtLayer(terrainSize, maxAniso);
+  const cliffRock = generateCliffRockLayer(terrainSize, maxAniso);
+  const forestDuff = generateForestDuffLayer(terrainSize, maxAniso);
+  const bark = generateDetailedBarkLayer(terrainSize, maxAniso);
+
+  return finalizeEnvironmentTextures(
+    pineBough,
+    fernFrond,
+    meadow,
+    dirt,
+    cliffRock,
+    forestDuff,
+    bark,
+  );
+}
+
+export async function createEnvironmentTexturesAsync(
+  renderer: THREE.WebGLRenderer,
+  isSoftwareGl: boolean,
+  yieldFn: () => Promise<void>,
+): Promise<EnvironmentTextures> {
+  const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 1);
+  const terrainSize = 512;
+  const pineBough = generatePineBoughAtlas(512, maxAniso);
+  await yieldFn();
+  const fernFrond = generateFernFrondAtlas(isSoftwareGl ? 256 : 512, maxAniso);
+  await yieldFn();
+  const meadow = generateMeadowLayer(terrainSize, maxAniso);
+  await yieldFn();
+  const dirt = generateDirtLayer(terrainSize, maxAniso);
+  await yieldFn();
+  const cliffRock = generateCliffRockLayer(terrainSize, maxAniso);
+  await yieldFn();
+  const forestDuff = generateForestDuffLayer(terrainSize, maxAniso);
+  await yieldFn();
+  const bark = generateDetailedBarkLayer(terrainSize, maxAniso);
+
+  return finalizeEnvironmentTextures(
+    pineBough,
+    fernFrond,
+    meadow,
+    dirt,
+    cliffRock,
+    forestDuff,
+    bark,
+  );
 }

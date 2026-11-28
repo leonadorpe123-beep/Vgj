@@ -21,6 +21,7 @@ export function IntroVideoOverlay({
   onComplete,
 }: IntroVideoOverlayProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [activeSrc] = useState(() => src);
   const onCurtainOpaqueRef = useRef(onCurtainOpaque);
   const onFadeOutStartRef = useRef(onFadeOutStart);
   const onCompleteRef = useRef(onComplete);
@@ -158,12 +159,43 @@ export function IntroVideoOverlay({
     const video = videoRef.current;
     if (!video) return;
 
-    if (video.readyState >= 2) {
-      setVideoReady(true);
-    }
+    const isInMemoryBlob = activeSrc.startsWith('blob:');
+    const minReadyState = isInMemoryBlob ? 2 : 4;
 
     let cancelled = false;
+    let started = false;
+    let fallbackTimer = 0;
+
+    const waitForBufferReady = () =>
+      new Promise<void>((resolve) => {
+        if (video.readyState >= minReadyState) {
+          resolve();
+          return;
+        }
+        const finish = () => {
+          window.clearTimeout(fallbackTimer);
+          video.removeEventListener('canplaythrough', onEvent);
+          video.removeEventListener('canplay', onEvent);
+          video.removeEventListener('loadeddata', onEvent);
+          resolve();
+        };
+        const onEvent = () => {
+          if (video.readyState >= minReadyState) {
+            finish();
+          }
+        };
+        video.addEventListener('canplaythrough', onEvent);
+        video.addEventListener('canplay', onEvent);
+        video.addEventListener('loadeddata', onEvent);
+        fallbackTimer = window.setTimeout(() => {
+          finish();
+        }, 2500);
+      });
+
     const startPlayback = async () => {
+      await waitForBufferReady();
+      if (cancelled || started) return;
+      started = true;
       try {
         video.muted = false;
         video.volume = 0;
@@ -191,8 +223,9 @@ export function IntroVideoOverlay({
     void startPlayback();
     return () => {
       cancelled = true;
+      window.clearTimeout(fallbackTimer);
     };
-  }, [beginFadeOut, rampVideoVolume]);
+  }, [activeSrc, beginFadeOut, rampVideoVolume]);
 
   // 60fps time monitor so fade-out triggers precisely 1.35s before EOF (never waits for coarse 250ms timeupdate)
   useEffect(() => {
@@ -249,11 +282,9 @@ export function IntroVideoOverlay({
     >
       <video
         ref={videoRef}
-        src={src}
+        src={activeSrc}
         playsInline
         preload="auto"
-        onLoadedData={() => setVideoReady(true)}
-        onCanPlay={() => setVideoReady(true)}
         onPlaying={() => setVideoReady(true)}
         onEnded={() => beginFadeOut()}
         onError={() => beginFadeOut()}

@@ -30,6 +30,33 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [introVideoActive, setIntroVideoActive] = useState(false);
   const [introRenderPaused, setIntroRenderPaused] = useState(false);
+  const [prefetchedVideoSrc, setPrefetchedVideoSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    const controller = new AbortController();
+
+    void import('./components/TitleOverlay').catch(() => {});
+    void import('./components/PlayModeView').catch(() => {});
+
+    fetch(LEVEL1_INTRO_VIDEO_SRC, { signal: controller.signal })
+      .then((res) => (res.ok ? res.blob() : null))
+      .then((blob) => {
+        if (!active || !blob) return;
+        objectUrl = URL.createObjectURL(blob);
+        setPrefetchedVideoSrc(objectUrl);
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      controller.abort();
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, []);
 
   const handleToggleFullscreen = useCallback(() => {
     if (document.fullscreenElement) {
@@ -55,6 +82,7 @@ export default function App() {
   }, [handleToggleFullscreen]);
 
   const handleEnterCampaign = useCallback(() => {
+    void import('./components/PlayModeView').catch(() => {});
     const fresh = loadCampaignProgress(LEVEL_COUNT);
     setProgress(fresh);
     setSelectedLevel((prev) => Math.min(prev, fresh.highestUnlockedIndex));
@@ -165,7 +193,7 @@ export default function App() {
       {screenContent}
       {introVideoActive && (
         <IntroVideoOverlay
-          src={LEVEL1_INTRO_VIDEO_SRC}
+          src={prefetchedVideoSrc ?? LEVEL1_INTRO_VIDEO_SRC}
           onCurtainOpaque={handleIntroCurtainOpaque}
           onFadeOutStart={handleIntroFadeOutStart}
           onComplete={handleIntroComplete}

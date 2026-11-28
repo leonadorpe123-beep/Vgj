@@ -11,6 +11,7 @@ import {
 } from './terrainMath';
 import {
   createEnvironmentTextures,
+  createEnvironmentTexturesAsync,
   type EnvironmentTextures,
 } from './foliageTextures';
 import type { OcclusionCuller, TerrainOccluderMesh } from './occlusionCulling';
@@ -231,6 +232,54 @@ function buildTerrainOccluderMesh(): TerrainOccluderMesh {
   };
 }
 
+function sampleTerrainGridRow(
+  iz: number,
+  segX: number,
+  segZ: number,
+  positions: Float32Array,
+  normals: Float32Array,
+  uvs: Float32Array,
+  terrainData: Float32Array,
+): void {
+  const vz = (iz / segZ) * 2 - 1;
+  const z = warpTerrainCoord(vz, TERRAIN_HALF_D);
+  let vIdx = iz * (segX + 1);
+  for (let ix = 0; ix <= segX; ix++) {
+    const vx = (ix / segX) * 2 - 1;
+    const x = warpTerrainCoord(vx, TERRAIN_HALF_W);
+
+    const baseY = groundHeightAt(x, z);
+    const sdf = pathSdfAt(x, z);
+    const rut = pathRutFactor(x, z);
+
+    // Subtle physical depression in road wheel ruts & gentle road crown (stays flush at y=0 under fortress)
+    const rutDip = baseY === 0 ? -rut * 0.026 : 0;
+    const y = baseY + rutDip;
+
+    const radial = Math.hypot(x, z);
+    const normEps = Math.min(2.2, 0.55 + Math.max(0, radial - 35) * 0.015);
+    const n = groundNormalAt(x, z, normEps);
+    const duff = forestDensityAt(x, z);
+
+    positions[vIdx * 3] = x;
+    positions[vIdx * 3 + 1] = y;
+    positions[vIdx * 3 + 2] = z;
+
+    normals[vIdx * 3] = n.x;
+    normals[vIdx * 3 + 1] = n.y;
+    normals[vIdx * 3 + 2] = n.z;
+
+    uvs[vIdx * 2] = x * 0.14;
+    uvs[vIdx * 2 + 1] = z * 0.14;
+
+    terrainData[vIdx * 4] = sdf;
+    terrainData[vIdx * 4 + 1] = rut;
+    terrainData[vIdx * 4 + 2] = duff;
+    terrainData[vIdx * 4 + 3] = baseY;
+    vIdx++;
+  }
+}
+
 function createPhotorealTerrain(
   envTex: EnvironmentTextures,
   shared: SharedEnvUniforms,
@@ -255,45 +304,97 @@ function createPhotorealTerrain(
   // aTerrainData: x = pathSdf, y = rutFactor, z = forestDuffMask, w = worldY
   const terrainData = new Float32Array(vertCount * 4);
 
-  let vIdx = 0;
   for (let iz = 0; iz <= segZ; iz++) {
-    const vz = (iz / segZ) * 2 - 1;
-    const z = warpTerrainCoord(vz, TERRAIN_HALF_D);
-    for (let ix = 0; ix <= segX; ix++) {
-      const vx = (ix / segX) * 2 - 1;
-      const x = warpTerrainCoord(vx, TERRAIN_HALF_W);
+    sampleTerrainGridRow(iz, segX, segZ, positions, normals, uvs, terrainData);
+  }
 
-      const baseY = groundHeightAt(x, z);
-      const sdf = pathSdfAt(x, z);
-      const rut = pathRutFactor(x, z);
+  return finalizePhotorealTerrain(
+    envTex,
+    shared,
+    terrainReaction,
+    isSoftwareGl,
+    chunksX,
+    chunksZ,
+    tileQuadsX,
+    tileQuadsZ,
+    segX,
+    positions,
+    normals,
+    uvs,
+    terrainData,
+  );
+}
 
-      // Subtle physical depression in road wheel ruts & gentle road crown (stays flush at y=0 under fortress)
-      const rutDip = baseY === 0 ? -rut * 0.026 : 0;
-      const y = baseY + rutDip;
+async function createPhotorealTerrainAsync(
+  envTex: EnvironmentTextures,
+  shared: SharedEnvUniforms,
+  terrainReaction: TerrainReactionController,
+  isSoftwareGl: boolean,
+  yieldFn: () => Promise<void>,
+): Promise<{
+  group: THREE.Group;
+  chunks: TerrainChunk[];
+  disposables: Array<{ dispose: () => void }>;
+}> {
+  const chunksX = 8;
+  const chunksZ = 8;
+  const tileQuadsX = isSoftwareGl ? 24 : 44;
+  const tileQuadsZ = isSoftwareGl ? 20 : 36;
+  const segX = chunksX * tileQuadsX;
+  const segZ = chunksZ * tileQuadsZ;
 
-      const radial = Math.hypot(x, z);
-      const normEps = Math.min(2.2, 0.55 + Math.max(0, radial - 35) * 0.015);
-      const n = groundNormalAt(x, z, normEps);
-      const duff = forestDensityAt(x, z);
+  const vertCount = (segX + 1) * (segZ + 1);
+  const positions = new Float32Array(vertCount * 3);
+  const normals = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const terrainData = new Float32Array(vertCount * 4);
 
-      positions[vIdx * 3] = x;
-      positions[vIdx * 3 + 1] = y;
-      positions[vIdx * 3 + 2] = z;
-
-      normals[vIdx * 3] = n.x;
-      normals[vIdx * 3 + 1] = n.y;
-      normals[vIdx * 3 + 2] = n.z;
-
-      uvs[vIdx * 2] = x * 0.14;
-      uvs[vIdx * 2 + 1] = z * 0.14;
-
-      terrainData[vIdx * 4] = sdf;
-      terrainData[vIdx * 4 + 1] = rut;
-      terrainData[vIdx * 4 + 2] = duff;
-      terrainData[vIdx * 4 + 3] = baseY;
-      vIdx++;
+  let sliceStart = performance.now();
+  for (let iz = 0; iz <= segZ; iz++) {
+    sampleTerrainGridRow(iz, segX, segZ, positions, normals, uvs, terrainData);
+    if ((iz & 7) === 7 && performance.now() - sliceStart >= 10) {
+      await yieldFn();
+      sliceStart = performance.now();
     }
   }
+  await yieldFn();
+
+  return finalizePhotorealTerrain(
+    envTex,
+    shared,
+    terrainReaction,
+    isSoftwareGl,
+    chunksX,
+    chunksZ,
+    tileQuadsX,
+    tileQuadsZ,
+    segX,
+    positions,
+    normals,
+    uvs,
+    terrainData,
+  );
+}
+
+function finalizePhotorealTerrain(
+  envTex: EnvironmentTextures,
+  shared: SharedEnvUniforms,
+  terrainReaction: TerrainReactionController,
+  isSoftwareGl: boolean,
+  chunksX: number,
+  chunksZ: number,
+  tileQuadsX: number,
+  tileQuadsZ: number,
+  segX: number,
+  positions: Float32Array,
+  normals: Float32Array,
+  uvs: Float32Array,
+  terrainData: Float32Array,
+): {
+  group: THREE.Group;
+  chunks: TerrainChunk[];
+  disposables: Array<{ dispose: () => void }>;
+} {
 
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -2696,19 +2797,16 @@ export class SectorCompactedInstanced {
 // MAIN ENVIRONMENT BUILDER
 // ============================================================================
 
-export function buildEnvironment(
+function createEnvironmentStages(
   scene: THREE.Scene,
-  renderer: THREE.WebGLRenderer,
   isSoftwareGl: boolean,
-  isMobileGpu = false,
-  msaaSamples = 0,
-): EnvironmentHandle {
-  const disposables: Array<{ dispose: () => void }> = [];
+  msaaSamples: number,
+  envTex: EnvironmentTextures,
+) {
+  const disposables: Array<{ dispose: () => void }> = [envTex];
   const depthPassExcluded: THREE.Object3D[] = [];
   const sectorPools: SectorCompactedInstanced[] = [];
   const terrainOccluderMesh = buildTerrainOccluderMesh();
-  const envTex = createEnvironmentTextures(renderer, isSoftwareGl);
-  disposables.push(envTex);
 
   const shared: SharedEnvUniforms = {
     uTime: { value: 0 },
@@ -2721,56 +2819,87 @@ export function buildEnvironment(
   };
 
   const terrainReaction = new TerrainReactionController();
-
-  // 1. Geomorphological Chunked Terrain (64 tiles) with Height-Based Splatting, Reactive Craters & Rayleigh Waves
-  const terrainRes = createPhotorealTerrain(envTex, shared, terrainReaction, isSoftwareGl);
-  scene.add(terrainRes.group);
-  disposables.push(...terrainRes.disposables);
-
-  // 2. Volumetric Procedural Sky-Dome Clouds
-  const cloudRes = createVolumetricCloudDome(shared);
-  scene.add(cloudRes.mesh);
-  depthPassExcluded.push(cloudRes.mesh);
-  disposables.push(...cloudRes.disposables);
-
-  // 3. Botanical Procedural Conifer Forest (3 Distinct Archetypes + Distant Ridgeline Forest)
-  const useAlphaToCoverage = !isSoftwareGl && msaaSamples >= 4;
-  const barkMat = createBarkMaterial(envTex, shared);
-  const pineFoliageMat = createBotanicalFoliageMaterial(
-    envTex.pineBough,
-    shared,
-    'photoreal-pine-foliage-v2',
-    0x9ec44e,
-    1.0,
-    useAlphaToCoverage,
-  );
-  const fernFoliageMat = createBotanicalFoliageMaterial(
-    envTex.fernFrond,
-    shared,
-    'photoreal-fern-foliage-v2',
-    0xa9d44a,
-    1.35,
-    useAlphaToCoverage,
-  );
-  // Stationary double-sided alpha-cutout depth material for pine shadows (eliminates sub-texel wind shimmer & freeze-jump)
-  const pineShadowDepthMat = new THREE.MeshDepthMaterial({
-    map: envTex.pineBough.map,
-    alphaTest: 0.42,
-    depthPacking: THREE.RGBADepthPacking,
-    side: THREE.DoubleSide,
-  });
-  disposables.push(barkMat, pineFoliageMat, fernFoliageMat, pineShadowDepthMat);
-
-  const archetypes: ConiferArchetype[] = [
-    createConiferArchetype('spruce', 1009),
-    createConiferArchetype('pine', 2027),
-    createConiferArchetype('sapling', 3041),
-  ];
-  for (const a of archetypes) disposables.push(a.woodGeo, a.foliageGeo);
+  let terrainRes: {
+    group: THREE.Group;
+    chunks: TerrainChunk[];
+    disposables: Array<{ dispose: () => void }>;
+  };
+  let cloudRes: { mesh: THREE.Mesh; disposables: Array<{ dispose: () => void }> };
 
   const dummy = new THREE.Object3D();
   const tint = new THREE.Color();
   const rand = createRng(88421);
+  const allTreeSpots: Array<{ x: number; z: number; sc: number }> = [];
+  const boulderAnchors: Array<{ x: number; z: number; r: number }> = [];
+  let pineFoliageMat!: THREE.MeshStandardMaterial;
+  let fernFoliageMat!: THREE.MeshStandardMaterial;
+  let overhangMesh!: THREE.InstancedMesh;
+  let overhangCursor = 0;
+  let overhangCount = 0;
+  const MAX_OVERHANG_SEGMENTS = 180;
+
+  const initTerrainSync = () => {
+    terrainRes = createPhotorealTerrain(envTex, shared, terrainReaction, isSoftwareGl);
+    scene.add(terrainRes.group);
+    disposables.push(...terrainRes.disposables);
+  };
+
+  const initTerrainAsync = async (yieldFn: () => Promise<void>) => {
+    terrainRes = await createPhotorealTerrainAsync(envTex, shared, terrainReaction, isSoftwareGl, yieldFn);
+    scene.add(terrainRes.group);
+    disposables.push(...terrainRes.disposables);
+  };
+
+  const initClouds = () => {
+    cloudRes = createVolumetricCloudDome(shared);
+    scene.add(cloudRes.mesh);
+    depthPassExcluded.push(cloudRes.mesh);
+    disposables.push(...cloudRes.disposables);
+  };
+
+  const initNearForest = () => {
+    const useAlphaToCoverage = !isSoftwareGl && msaaSamples >= 4;
+    const barkMat = createBarkMaterial(envTex, shared);
+    pineFoliageMat = createBotanicalFoliageMaterial(
+      envTex.pineBough,
+      shared,
+      'photoreal-pine-foliage-v2',
+      0x9ec44e,
+      1.0,
+      useAlphaToCoverage,
+    );
+    fernFoliageMat = createBotanicalFoliageMaterial(
+      envTex.fernFrond,
+      shared,
+      'photoreal-fern-foliage-v2',
+      0xa9d44a,
+      1.35,
+      useAlphaToCoverage,
+    );
+    const pineShadowDepthMat = new THREE.MeshDepthMaterial({
+      map: envTex.pineBough.map,
+      alphaTest: 0.42,
+      depthPacking: THREE.RGBADepthPacking,
+      side: THREE.DoubleSide,
+    });
+    disposables.push(barkMat, pineFoliageMat, fernFoliageMat, pineShadowDepthMat);
+
+    const archetypes: ConiferArchetype[] = [
+      createConiferArchetype('spruce', 1009),
+      createConiferArchetype('pine', 2027),
+      createConiferArchetype('sapling', 3041),
+    ];
+    for (const a of archetypes) disposables.push(a.woodGeo, a.foliageGeo);
+    return { barkMat, pineShadowDepthMat, archetypes };
+  };
+
+  let forestSetup: ReturnType<typeof initNearForest> | null = null;
+  const stepInitForestMaterials = () => {
+    forestSetup = initNearForest();
+  };
+
+  const stepPlaceNearAndDistantForest = () => {
+    const { barkMat, pineShadowDepthMat, archetypes } = forestSetup!;
 
   // Collect full 3D tree placements across flanks & midground ridges (curated hero groves + ecological scatter)
   const treeBuckets: Array<Array<{ x: number; z: number; sc: number; leanX: number; leanZ: number; yaw: number }>> = [
@@ -2778,7 +2907,6 @@ export function buildEnvironment(
     [],
     [],
   ];
-  const allTreeSpots: Array<{ x: number; z: number; sc: number }> = [];
 
   const canPlaceTree = (x: number, z: number, minDist: number): boolean => {
     if (Math.abs(x) < 27.5 && Math.abs(z) < 13.8) return false;
@@ -3044,6 +3172,9 @@ export function buildEnvironment(
     scene.add(distantWoodPool.mesh, distantFolPool.mesh);
   }
 
+  };
+
+  const stepBuildBoulders = () => {
   // 4. Geologically Fractured Voronoi Boulders (3 Archetypes + Satellite Talus Stones)
   const rockMat = createGeologicalRockMaterial(envTex, shared);
   disposables.push(rockMat);
@@ -3059,7 +3190,6 @@ export function buildEnvironment(
     [],
     [],
   ];
-  const boulderAnchors: Array<{ x: number; z: number; r: number }> = [];
 
   // Curated foreground/midground alpine rock outcrops framing the valley
   const curatedRocks: Array<[number, number, number]> = [
@@ -3237,6 +3367,9 @@ export function buildEnvironment(
     }
   }
 
+  };
+
+  const stepBuildUndergrowth = () => {
   // 5. Forest Undergrowth: Instanced 3D Alpine Ferns & Juniper Shrubs
   const fernGeo = createAlpineFernGeo();
   const shrubGeo = createAlpineShrubGeo();
@@ -3351,6 +3484,9 @@ export function buildEnvironment(
     scene.add(shrubPool.mesh);
   }
 
+  };
+
+  const stepBuildGrassAndFlowers = () => {
   // 6. Dense GPU-Animated Curved Meadow Grass
   const grassGeo = createCurvedGrassClumpGeo();
   const grassMat = createMeadowGrassMaterial(shared, terrainReaction);
@@ -3523,6 +3659,9 @@ export function buildEnvironment(
     scene.add(flowerPool.mesh);
   }
 
+  };
+
+  const stepBuildCraterOverhangs = () => {
   // 7. 3D Sculpted Crater Overhang / Torn-Turf Rim Lips (breaks 2.5D heightfield silhouette)
   const createCraterOverhangGeo = (): THREE.BufferGeometry => {
     const nx = 6;
@@ -3659,18 +3798,21 @@ export function buildEnvironment(
   };
   disposables.push(overhangGeo, overhangMat);
 
-  const MAX_OVERHANG_SEGMENTS = 180;
-  const overhangMesh = new THREE.InstancedMesh(overhangGeo, overhangMat, MAX_OVERHANG_SEGMENTS);
+  overhangMesh = new THREE.InstancedMesh(overhangGeo, overhangMat, MAX_OVERHANG_SEGMENTS);
   overhangMesh.frustumCulled = false;
   overhangMesh.castShadow = false;
   overhangMesh.receiveShadow = true;
   overhangMesh.count = 0;
   overhangMesh.visible = false;
   scene.add(overhangMesh);
-  let overhangCursor = 0;
-  let overhangCount = 0;
+  };
 
-  return {
+  const disposePartially = () => {
+    terrainReaction.field.dispose();
+    for (const d of disposables) d.dispose();
+  };
+
+  const finalize = (): EnvironmentHandle => ({
     update: (
       elapsed,
       dt,
@@ -3778,5 +3920,98 @@ export function buildEnvironment(
       terrainReaction.field.dispose();
       for (const d of disposables) d.dispose();
     },
+  });
+
+  return {
+    initTerrainSync,
+    initTerrainAsync,
+    initClouds,
+    stepInitForestMaterials,
+    stepPlaceNearAndDistantForest,
+    stepBuildBoulders,
+    stepBuildUndergrowth,
+    stepBuildGrassAndFlowers,
+    stepBuildCraterOverhangs,
+    disposePartially,
+    finalize,
   };
+}
+
+export function buildEnvironment(
+  scene: THREE.Scene,
+  renderer: THREE.WebGLRenderer,
+  isSoftwareGl: boolean,
+  _isMobileGpu = false,
+  msaaSamples = 0,
+): EnvironmentHandle {
+  const envTex = createEnvironmentTextures(renderer, isSoftwareGl);
+  const stages = createEnvironmentStages(scene, isSoftwareGl, msaaSamples, envTex);
+  stages.initTerrainSync();
+  stages.initClouds();
+  stages.stepInitForestMaterials();
+  stages.stepPlaceNearAndDistantForest();
+  stages.stepBuildBoulders();
+  stages.stepBuildUndergrowth();
+  stages.stepBuildGrassAndFlowers();
+  stages.stepBuildCraterOverhangs();
+  return stages.finalize();
+}
+
+export async function buildEnvironmentAsync(
+  scene: THREE.Scene,
+  renderer: THREE.WebGLRenderer,
+  isSoftwareGl: boolean,
+  _isMobileGpu: boolean,
+  msaaSamples: number,
+  yieldFn: () => Promise<void>,
+  shouldAbort?: () => boolean,
+): Promise<EnvironmentHandle | null> {
+  const envTex = await createEnvironmentTexturesAsync(renderer, isSoftwareGl, yieldFn);
+  if (shouldAbort?.()) {
+    envTex.dispose();
+    return null;
+  }
+  await yieldFn();
+  if (shouldAbort?.()) {
+    envTex.dispose();
+    return null;
+  }
+
+  const stages = createEnvironmentStages(scene, isSoftwareGl, msaaSamples, envTex);
+  await stages.initTerrainAsync(yieldFn);
+  if (shouldAbort?.()) {
+    stages.disposePartially();
+    return null;
+  }
+  await yieldFn();
+  if (shouldAbort?.()) {
+    stages.disposePartially();
+    return null;
+  }
+
+  const syncSteps = [
+    stages.initClouds,
+    stages.stepInitForestMaterials,
+    stages.stepPlaceNearAndDistantForest,
+    stages.stepBuildBoulders,
+    stages.stepBuildUndergrowth,
+    stages.stepBuildGrassAndFlowers,
+    stages.stepBuildCraterOverhangs,
+  ];
+  for (let i = 0; i < syncSteps.length; i++) {
+    syncSteps[i]();
+    if (shouldAbort?.()) {
+      stages.disposePartially();
+      return null;
+    }
+    if (i < syncSteps.length - 1) {
+      await yieldFn();
+      if (shouldAbort?.()) {
+        stages.disposePartially();
+        return null;
+      }
+    }
+  }
+
+  return stages.finalize();
 }

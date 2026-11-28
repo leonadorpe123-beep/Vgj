@@ -847,22 +847,20 @@ function generateContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-export function createTextureLibrary(renderer: THREE.WebGLRenderer): TextureLibrary {
-  const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 1);
-  // Rich weathered alpine oak, forged iron, slate & dressed ashlar granite at 512px with 16x anisotropy for razor-sharp near & medium detail
-  const wood = generateWoodSet(512, maxAniso, 152, 108, 66, 17);
-  const slingshotWood = generateWoodSet(512, maxAniso, 112, 62, 34, 53);
-  const stone = generateStoneSet(512, maxAniso);
-  const glass = generateGlassSet(512, maxAniso);
-  const slate = generateSlateRoofSet(512, maxAniso);
-  const iron = generateForgedIronSet(512, maxAniso);
-  const grass = generateGrassSet(512, maxAniso);
-  const dirt = generateDirtSet(512, maxAniso);
-  const leather = generateLeatherSet(256, maxAniso);
-  const bark = generateBarkSet(512, maxAniso);
-  const pineNeedles = generatePineNeedlesSet(512, maxAniso);
-  const contactShadow = generateContactShadowTexture();
-
+function finalizeTextureLibrary(
+  wood: ProceduralPBRSet,
+  slingshotWood: ProceduralPBRSet,
+  stone: ProceduralPBRSet,
+  glass: ProceduralPBRSet,
+  slate: ProceduralPBRSet,
+  iron: ProceduralPBRSet,
+  grass: ProceduralPBRSet,
+  dirt: ProceduralPBRSet,
+  leather: ProceduralPBRSet,
+  bark: ProceduralPBRSet,
+  pineNeedles: ProceduralPBRSet,
+  contactShadow: THREE.CanvasTexture,
+): TextureLibrary {
   const allSets = [
     wood,
     slingshotWood,
@@ -900,4 +898,80 @@ export function createTextureLibrary(renderer: THREE.WebGLRenderer): TextureLibr
       contactShadow.dispose();
     },
   };
+}
+
+export function createTextureLibrary(renderer: THREE.WebGLRenderer): TextureLibrary {
+  const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 1);
+  // Rich weathered alpine oak, forged iron, slate & dressed ashlar granite at 512px with 16x anisotropy for razor-sharp near & medium detail
+  const wood = generateWoodSet(512, maxAniso, 152, 108, 66, 17);
+  const slingshotWood = generateWoodSet(512, maxAniso, 112, 62, 34, 53);
+  const stone = generateStoneSet(512, maxAniso);
+  const glass = generateGlassSet(512, maxAniso);
+  const slate = generateSlateRoofSet(512, maxAniso);
+  const iron = generateForgedIronSet(512, maxAniso);
+  const grass = generateGrassSet(512, maxAniso);
+  const dirt = generateDirtSet(512, maxAniso);
+  const leather = generateLeatherSet(256, maxAniso);
+  const bark = generateBarkSet(512, maxAniso);
+  const pineNeedles = generatePineNeedlesSet(512, maxAniso);
+  const contactShadow = generateContactShadowTexture();
+
+  return finalizeTextureLibrary(
+    wood,
+    slingshotWood,
+    stone,
+    glass,
+    slate,
+    iron,
+    grass,
+    dirt,
+    leather,
+    bark,
+    pineNeedles,
+    contactShadow,
+  );
+}
+
+export async function createTextureLibraryAsync(
+  renderer: THREE.WebGLRenderer,
+  yieldFn: () => Promise<void>,
+): Promise<TextureLibrary> {
+  const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 1);
+  const wood = generateWoodSet(512, maxAniso, 152, 108, 66, 17);
+  await yieldFn();
+  const slingshotWood = generateWoodSet(512, maxAniso, 112, 62, 34, 53);
+  await yieldFn();
+  const stone = generateStoneSet(512, maxAniso);
+  await yieldFn();
+  const glass = generateGlassSet(512, maxAniso);
+  await yieldFn();
+  const slate = generateSlateRoofSet(512, maxAniso);
+  await yieldFn();
+  const iron = generateForgedIronSet(512, maxAniso);
+  await yieldFn();
+  const grass = generateGrassSet(512, maxAniso);
+  await yieldFn();
+  const dirt = generateDirtSet(512, maxAniso);
+  await yieldFn();
+  const leather = generateLeatherSet(256, maxAniso);
+  await yieldFn();
+  const bark = generateBarkSet(512, maxAniso);
+  await yieldFn();
+  const pineNeedles = generatePineNeedlesSet(512, maxAniso);
+  const contactShadow = generateContactShadowTexture();
+
+  return finalizeTextureLibrary(
+    wood,
+    slingshotWood,
+    stone,
+    glass,
+    slate,
+    iron,
+    grass,
+    dirt,
+    leather,
+    bark,
+    pineNeedles,
+    contactShadow,
+  );
 }

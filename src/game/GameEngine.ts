@@ -44,10 +44,10 @@ import {
   type PhysicsWorld,
   type RigidBody,
 } from './physics';
-import { createTextureLibrary, type TextureLibrary } from './textures';
+import { createTextureLibraryAsync, type TextureLibrary } from './textures';
 import {
   ArchitecturalGeometryCache,
-  buildEnvironment,
+  buildEnvironmentAsync,
   createBirdModel,
   createBlockMaterials,
   createFractureSurfaceMaterial,
@@ -481,18 +481,21 @@ export class GameEngine {
   private hemiLight!: THREE.HemisphereLight;
   private rimLight!: THREE.DirectionalLight;
 
-  private textures: TextureLibrary;
-  private blockMaterials: BlockMaterialSet;
+  private textures!: TextureLibrary;
+  private blockMaterials!: BlockMaterialSet;
   private geoCache = new ArchitecturalGeometryCache();
   private fortressBatch = new FortressBatchManager();
   public readonly culler = new OcclusionCuller();
-  private slingshot: SlingshotRig;
-  private vfx: VfxManager;
-  private ambientAtmos: AmbientAtmosphere;
+  private slingshot!: SlingshotRig;
+  private vfx!: VfxManager;
+  private ambientAtmos!: AmbientAtmosphere;
   public audio: ProceduralAudioEngine;
-  private envCleanup: EnvironmentHandle;
+  private envCleanup!: EnvironmentHandle;
   private envMapRT: THREE.WebGLRenderTarget | null = null;
   private envMapLevelIndex = 0;
+  private msaaSamples = 0;
+  private bootstrapReady = false;
+  private bootstrapPromise: Promise<void> = Promise.resolve();
   private isMobileGpu = false;
   private viewW = 1280;
   private viewH = 720;
@@ -682,7 +685,7 @@ export class GameEngine {
     this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
-    const msaaSamples =
+    this.msaaSamples =
       !this.isSoftwareGl && this.renderer.capabilities.isWebGL2
         ? Math.min(this.isMobileGpu ? 2 : 4, this.renderer.capabilities.maxSamples || 0)
         : 0;
@@ -712,24 +715,9 @@ export class GameEngine {
     this.orbitControls.target.set(13, 3, 0);
     this.applyFreeCamTouchMapping();
 
-    // Physical Sky-Derived Alpine IBL environment
     const initialPreset = LEVEL_ATMOSPHERES[0];
-    this.rebuildSkyEnvironmentMap(initialPreset);
-
     this.setupAtmosphereAndLights(initialPreset);
 
-    this.textures = createTextureLibrary(this.renderer);
-    this.blockMaterials = createBlockMaterials(this.textures, this.isSoftwareGl);
-    this.envCleanup = buildEnvironment(
-      this.scene,
-      this.renderer,
-      this.isSoftwareGl,
-      this.isMobileGpu,
-      msaaSamples,
-    );
-
-    this.slingshot = createSlingshotModel(SLINGSHOT_ORIGIN, this.textures);
-    this.scene.add(this.slingshot.group);
     this.scene.add(this.waitingBirdGroup);
     this.levelGroup.add(this.fortressBatch.group);
     this.scene.add(this.levelGroup);
@@ -741,7 +729,7 @@ export class GameEngine {
     this.contactShadowAlphaAttr.setUsage(THREE.DynamicDrawUsage);
     this.contactShadowGeo.setAttribute('aShadowAlpha', this.contactShadowAlphaAttr);
     this.contactShadowMat = new THREE.MeshBasicMaterial({
-      map: this.textures.contactShadow,
+      map: null,
       transparent: true,
       opacity: 1.0,
       depthWrite: false,
@@ -843,29 +831,6 @@ export class GameEngine {
     this.glassCausticMesh.visible = false;
     this.scene.add(this.glassCausticMesh);
 
-    this.vfx = new VfxManager(
-      this.scene,
-      this.textures,
-      this.isSoftwareGl,
-      (pos, vel, radius, material) => {
-        if (this.phase !== 'playing') return;
-        const evs = applyDebrisChunkImpact(this.world, pos, vel, radius, material);
-        if (evs.length > 0) this.processCollisionEvents(evs);
-      },
-      (ev) => {
-        this.envCleanup.triggerTerrainReaction(ev);
-        this.depthPrepassDirty = true;
-        if (ev.depth > 0.03 || ev.kind !== 'kinetic') {
-          wakeBodiesNearPoint(this.world, ev.x, ev.z, ev.radius + 1.5);
-          this.vfx.wakeDebrisInRadius(ev.x, ev.z, ev.radius + 1.6);
-        }
-      },
-      (x, z) => this.envCleanup.getTerrainReactionOffsetAt(x, z),
-      this.envCleanup.sampleTerrainFloor,
-      this.envCleanup.stampTerrainRubble,
-    );
-    this.ambientAtmos = new AmbientAtmosphere(this.scene);
-
     // 3D Parabolic Trajectory Dots (InstancedMesh)
     this.trajectoryDotGeo = new THREE.SphereGeometry(0.14, 10, 8);
     this.trajectoryDotMat = new THREE.MeshBasicMaterial({
@@ -901,7 +866,7 @@ export class GameEngine {
 
       const composerRT = new THREE.WebGLRenderTarget(effW, effH, {
         type: THREE.HalfFloatType,
-        samples: msaaSamples,
+        samples: this.msaaSamples,
       });
       this.composer = new EffectComposer(this.renderer, composerRT);
       this.composer.setPixelRatio(this.currentDpr);
@@ -942,7 +907,7 @@ export class GameEngine {
       this.lensPass = new ShaderPass(lensMaterial);
       this.lensPass.uniforms['uAspect'].value = width / Math.max(1, height);
       this.lensPass.uniforms['uTexelSize'].value.set(1 / effW, 1 / effH);
-      this.lensPass.uniforms['uEdgeAA'].value = msaaSamples >= 4 ? 0.0 : (msaaSamples >= 2 ? 0.45 : 0.9);
+      this.lensPass.uniforms['uEdgeAA'].value = this.msaaSamples >= 4 ? 0.0 : (this.msaaSamples >= 2 ? 0.45 : 0.9);
       this.lensPass.uniforms['toneMappingExposure'].value = this.renderer.toneMappingExposure;
       this.composer.addPass(this.lensPass);
     }
@@ -952,6 +917,7 @@ export class GameEngine {
     this.phase = autostart ? 'playing' : 'title';
     document.body.dataset.state = this.phase;
     this.snapCameraForCurrentMode();
+    this.bootstrapPromise = this.bootstrapAsync(initialPreset);
     void this.loadLevel(safeStartIdx, this.phase);
 
     this.bindEvents();
@@ -961,6 +927,100 @@ export class GameEngine {
     }
     this._lastTime = performance.now();
     this.tick();
+  }
+
+  private yieldFrame(): Promise<void> {
+    return new Promise((resolve) => {
+      if (this.disposed) {
+        resolve();
+        return;
+      }
+      let finished = false;
+      let timerId = 0;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        window.clearTimeout(timerId);
+        resolve();
+      };
+      timerId = window.setTimeout(done, 40);
+      requestAnimationFrame(done);
+    });
+  }
+
+  private async bootstrapAsync(initialPreset: LevelAtmospherePreset): Promise<void> {
+    await this.yieldFrame();
+    if (this.disposed) return;
+
+    this.rebuildSkyEnvironmentMap(initialPreset);
+    await this.yieldFrame();
+    if (this.disposed) return;
+
+    this.textures = await createTextureLibraryAsync(this.renderer, () => this.yieldFrame());
+    if (this.disposed) {
+      this.textures.dispose();
+      return;
+    }
+
+    this.contactShadowMat.map = this.textures.contactShadow;
+    this.contactShadowMat.needsUpdate = true;
+
+    await this.yieldFrame();
+    if (this.disposed) return;
+
+    this.blockMaterials = createBlockMaterials(this.textures, this.isSoftwareGl);
+    await this.yieldFrame();
+    if (this.disposed) return;
+
+    const env = await buildEnvironmentAsync(
+      this.scene,
+      this.renderer,
+      this.isSoftwareGl,
+      this.isMobileGpu,
+      this.msaaSamples,
+      () => this.yieldFrame(),
+      () => this.disposed,
+    );
+    if (this.disposed || !env) {
+      env?.dispose();
+      return;
+    }
+    this.envCleanup = env;
+
+    await this.yieldFrame();
+    if (this.disposed) return;
+
+    this.slingshot = createSlingshotModel(SLINGSHOT_ORIGIN, this.textures);
+    this.scene.add(this.slingshot.group);
+    await this.yieldFrame();
+    if (this.disposed) return;
+
+    this.vfx = new VfxManager(
+      this.scene,
+      this.textures,
+      this.isSoftwareGl,
+      (pos, vel, radius, material) => {
+        if (this.phase !== 'playing') return;
+        const evs = applyDebrisChunkImpact(this.world, pos, vel, radius, material);
+        if (evs.length > 0) this.processCollisionEvents(evs);
+      },
+      (ev) => {
+        this.envCleanup.triggerTerrainReaction(ev);
+        this.depthPrepassDirty = true;
+        if (ev.depth > 0.03 || ev.kind !== 'kinetic') {
+          wakeBodiesNearPoint(this.world, ev.x, ev.z, ev.radius + 1.5);
+          this.vfx.wakeDebrisInRadius(ev.x, ev.z, ev.radius + 1.6);
+        }
+      },
+      (x, z) => this.envCleanup.getTerrainReactionOffsetAt(x, z),
+      this.envCleanup.sampleTerrainFloor,
+      this.envCleanup.stampTerrainRubble,
+    );
+    await this.yieldFrame();
+    if (this.disposed) return;
+
+    this.ambientAtmos = new AmbientAtmosphere(this.scene);
+    this.bootstrapReady = true;
   }
 
   private rebuildSkyEnvironmentMap(preset: LevelAtmospherePreset): void {
@@ -1196,8 +1256,8 @@ export class GameEngine {
     this.contactShadowMesh.visible = false;
     this.glassCausticMesh.count = 0;
     this.glassCausticMesh.visible = false;
-    this.vfx.reset();
-    this.envCleanup.resetTerrainReactions();
+    this.vfx?.reset();
+    this.envCleanup?.resetTerrainReactions();
 
     while (this.waitingBirdGroup.children.length > 0) {
       const ch = this.waitingBirdGroup.children[0];
@@ -1226,6 +1286,10 @@ export class GameEngine {
 
     const lvl = await loadLevelDefinition(clampedIdx);
     if (this.disposed || reqSeq !== this.levelLoadSeq) {
+      return;
+    }
+    await this.bootstrapPromise;
+    if (this.disposed || reqSeq !== this.levelLoadSeq || !this.bootstrapReady) {
       return;
     }
     this.activeLevelDef = lvl;
@@ -1328,6 +1392,10 @@ export class GameEngine {
 
     // Bind structural mortar & mortise-tenon joints across stacked fortress blocks
     buildStructuralJoints(this.world);
+    await this.yieldFrame();
+    if (this.disposed || reqSeq !== this.levelLoadSeq) {
+      return;
+    }
 
     // Create pigs
     lvl.pigs.forEach((p, idx) => {
@@ -1368,12 +1436,22 @@ export class GameEngine {
       });
     });
 
+    await this.yieldFrame();
+    if (this.disposed || reqSeq !== this.levelLoadSeq) {
+      return;
+    }
+
     this.loadNextBirdInSlingshot();
     this.snapCameraForCurrentMode();
     this.waitingBirdGroup.visible = this.waitingBirdGroup.children.length > 0;
     this.scene.updateMatrixWorld(true);
     this.syncVisualsAndShadows(0.016, performance.now() * 0.001, true);
     this.updateSceneVisibilityAndOcclusion();
+
+    await this.yieldFrame();
+    if (this.disposed || reqSeq !== this.levelLoadSeq) {
+      return;
+    }
 
     const restoreVfxPrewarm = this.vfx.preparePrewarm();
     const prevTrajVisible = this.trajectoryDots.visible;
@@ -1397,7 +1475,15 @@ export class GameEngine {
         if (this.disposed || reqSeq !== this.levelLoadSeq) {
           return;
         }
+        await this.yieldFrame();
+        if (this.disposed || reqSeq !== this.levelLoadSeq) {
+          return;
+        }
         this.renderDepthPrepass();
+        await this.yieldFrame();
+        if (this.disposed || reqSeq !== this.levelLoadSeq) {
+          return;
+        }
         if (this.lensPass) {
           (this.lensPass.uniforms['uShockwave'].value as THREE.Vector4).set(0.5, 0.5, 0.2, 0.0001);
         }
@@ -1416,6 +1502,10 @@ export class GameEngine {
           return;
         }
         this.renderDepthPrepass();
+        await this.yieldFrame();
+        if (this.disposed || reqSeq !== this.levelLoadSeq) {
+          return;
+        }
         this.renderFrame(false);
         if (this.lensPass) {
           (this.lensPass.uniforms['uShockwave'].value as THREE.Vector4).set(0.5, 0.5, 0, 0);
@@ -1569,7 +1659,9 @@ export class GameEngine {
       this.snapCameraForCurrentMode();
       this.emitHud(true);
     }
-    this.renderFrame();
+    if (this.bootstrapReady) {
+      this.renderFrame();
+    }
   }
 
   public setPhase(next: GamePhase): void {
@@ -3192,6 +3284,7 @@ export class GameEngine {
   };
 
   private renderFrame(worldSettled = false): void {
+    if (!this.bootstrapReady) return;
     const activeShadowDebris = this.vfx.hasActiveShadowCasters();
     if (this.renderer.shadowMap.enabled) {
       const pullShadowTick = this.isPulling && this.pullShadowDirty && (this.renderedFrames & 1) === 0;
@@ -3406,14 +3499,14 @@ export class GameEngine {
     this.contactShadowMat.dispose();
     this.glassCausticGeo.dispose();
     this.glassCausticMat.dispose();
-    this.vfx.dispose();
-    this.ambientAtmos.dispose();
-    this.envCleanup.dispose();
+    this.vfx?.dispose();
+    this.ambientAtmos?.dispose();
+    this.envCleanup?.dispose();
     this.envMapRT?.dispose();
-    this.textures.dispose();
+    this.textures?.dispose();
     this.trajectoryDotGeo.dispose();
     this.trajectoryDotMat.dispose();
-    this.blockMaterials.dispose();
+    this.blockMaterials?.dispose();
     this.orbitControls.dispose();
     this.depthTarget?.dispose();
     this.depthOverrideMat?.dispose();

@@ -9,7 +9,7 @@ import {
 } from './characterModels';
 import { mergeStaticGroupMeshes } from './meshMerge';
 export { groundHeightAt } from './terrainMath';
-export { buildEnvironment, type EnvironmentHandle } from './environment';
+export { buildEnvironment, buildEnvironmentAsync, type EnvironmentHandle } from './environment';
 
 export interface SlingshotRig {
   group: THREE.Group;
